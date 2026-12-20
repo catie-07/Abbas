@@ -436,33 +436,74 @@
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         micBtn.style.display = 'none';
-        micStatus.textContent = 'Mic is on! Blow softly towards your screen/mic 💨';
+        micStatus.textContent = 'Calibrating mic... stay quiet for a moment 🤫';
 
         const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+
         const analyser = audioCtx.createAnalyser();
         const microphone = audioCtx.createMediaStreamSource(stream);
         microphone.connect(analyser);
         analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.6;
         const dataArray = new Uint8Array(analyser.frequencyBinCount);
 
-        function detectBlow() {
+        const baselineSamples = [];
+        const calibrationDurationMs = 750;
+        const startTime = performance.now();
+        let blowFrames = 0;
+        let baseline = 0;
+        let threshold = 95;
+        let calibrated = false;
+
+        function getLowFreqLevel() {
+          analyser.getByteFrequencyData(dataArray);
+          // Focus on low/mid frequencies where blowing registers most strongly
+          const bins = Math.min(dataArray.length, 48);
+          let sum = 0;
+          for (let i = 0; i < bins; i++) sum += dataArray[i];
+          return sum / bins;
+        }
+
+        function detectBlow(now) {
           if (candlesOut) {
             stream.getTracks().forEach(t => t.stop());
+            audioCtx.close().catch(() => {});
             return;
           }
-          analyser.getByteFrequencyData(dataArray);
-          let sum = 0;
-          for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
-          const avg = sum / dataArray.length;
 
-          if (avg > 45) {
-            blowOutAllCandles();
-            stream.getTracks().forEach(t => t.stop());
+          const level = getLowFreqLevel();
+
+          if (!calibrated) {
+            baselineSamples.push(level);
+            if (now - startTime >= calibrationDurationMs) {
+              baseline = baselineSamples.reduce((a, b) => a + b, 0) / baselineSamples.length;
+              threshold = Math.max(95, Math.min(210, baseline * 1.65 + 28));
+              calibrated = true;
+              micStatus.textContent = 'Ready! Blow firmly into your mic to blow out the candles 💨';
+            }
+            requestAnimationFrame(detectBlow);
             return;
           }
+
+          if (level > threshold) {
+            blowFrames++;
+            if (blowFrames >= 5) {
+              blowOutAllCandles();
+              stream.getTracks().forEach(t => t.stop());
+              audioCtx.close().catch(() => {});
+              return;
+            }
+          } else {
+            blowFrames = Math.max(0, blowFrames - 1);
+          }
+
           requestAnimationFrame(detectBlow);
         }
-        detectBlow();
+
+        requestAnimationFrame(detectBlow);
       } catch (err) {
         micStatus.textContent = 'Could not access microphone. Just tap the candles to blow them out!';
       }
